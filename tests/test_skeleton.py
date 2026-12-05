@@ -12,6 +12,7 @@ from http_fakes import FakeRequest, FakeWeb
 
 import backend.routes as routes
 from appkit import ROOT
+from brainfix import needs_brainkit
 
 
 class Route:
@@ -124,6 +125,7 @@ def test_an_older_brainkit_is_refused(tmp_path, path, cut, lacks):
     assert p.returncode == 0, p.stderr
 
 
+@needs_brainkit
 def test_the_signer_needs_the_brain_kit_that_asks_q_n(tmp_path):
     """The signer reads which question a reply names by brain-kit 81380eb's decisions.same_question (its bridge asks
     Q-<n>, and `answer D-<n>` still answers it): a checkout without it is refused, naming it and the brain-kit the
@@ -148,6 +150,7 @@ def test_the_signer_needs_the_brain_kit_that_asks_q_n(tmp_path):
         bk.unload()
 
 
+@needs_brainkit
 def test_the_signer_needs_the_brain_kit_whose_check_answer_takes_the_ci_line(tmp_path):
     """The bridge (brain-kit d333ec9) puts a line of its own on what CI did into an acceptance question, and the
     signer's check_answer must take the question with it: an older one voids it as edited, so every acceptance answer

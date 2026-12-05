@@ -38,6 +38,7 @@ from urllib.parse import quote
 
 from . import bk
 from . import problems
+from . import tokens
 from .constants import GIT_BIN
 from .importer import (CTRL_RE, DEFAULT_BRANCH, GIT_TIMEOUT_S, KIT, LINKS_REFUSED, PREFIX_RE, PROJECT_RE,
                        STATUS_TIMEOUT_S, ImportFail, Records, _status_rows, base_ref, bytecode, default_branch,
@@ -252,7 +253,7 @@ def install(top: str, kit: dict[str, str], branch: str, work_root: str, records:
 
     step("install", "running")
     args = ["install", wt, "--prefix", kit["req_prefix"]] + (["--team", kit["team"]] if kit["team"] else [])
-    p = run_quiet(brain_cmd() + args, wt, INSTALL_TIMEOUT_S, brain_env())
+    p = run_quiet(brain_cmd() + args, wt, INSTALL_TIMEOUT_S, tokens.brain_env(brain_env()))
     res["output"] = tail(p)
     if p.returncode != 0 or not os.path.isfile(os.path.join(wt, KIT)):
         _drop(top, wt, branch, sha)
@@ -289,7 +290,7 @@ def install(top: str, kit: dict[str, str], branch: str, work_root: str, records:
     step("kit", "ok", kit_line(kit))
 
     step("doctor", "running")
-    p = run_quiet(brain_cmd() + ["doctor", "--offline"], wt, DOCTOR_TIMEOUT_S, brain_env())
+    p = run_quiet(brain_cmd() + ["doctor", "--offline"], wt, DOCTOR_TIMEOUT_S, tokens.brain_env(brain_env()))
     rows = doctor_rows(p.stdout)
     res["doctor"] = {"ran": True, "rows": rows, "output": tail(p, 8000)}
     fails = sum(1 for r in rows if r["level"] == "FAIL")
@@ -409,7 +410,7 @@ def upgrade(top: str, branch: str, work_root: str, records: Records, step: Calla
     step("branch", "ok", "%s，从%s（%s）建的，在 %s" % (branch, ref_word(ref), sha[:8], wt))
     try:
         step("install", "running")
-        p = run_quiet(brain_cmd() + ["install", wt], wt, INSTALL_TIMEOUT_S, brain_env())
+        p = run_quiet(brain_cmd() + ["install", wt], wt, INSTALL_TIMEOUT_S, tokens.brain_env(brain_env()))
         res["output"] = tail(p)
         wcfg = _kit_of(wt) if p.returncode == 0 else None
         if wcfg is None:
@@ -428,7 +429,7 @@ def upgrade(top: str, branch: str, work_root: str, records: Records, step: Calla
         res["can_open_mr"] = bool(token and origin and base and res["gitlab_project"])
 
         step("doctor", "running")
-        p = run_quiet(brain_cmd() + ["doctor", "--offline"], wt, DOCTOR_TIMEOUT_S, brain_env())
+        p = run_quiet(brain_cmd() + ["doctor", "--offline"], wt, DOCTOR_TIMEOUT_S, tokens.brain_env(brain_env()))
         rows = doctor_rows(p.stdout)
         res["doctor"] = {"ran": True, "rows": rows, "output": tail(p, 8000)}
         fails = sum(1 for r in rows if r["level"] == "FAIL")
@@ -694,7 +695,7 @@ def publish(top: str, records: Records, confirm: dict[str, Any], *, transport: A
         return out
     rest = bk.m("rest")
     try:
-        tok = rest.read_token()
+        tok = tokens.read(rest)
     except Exception as exc:  # noqa: BLE001 - a token file others can read is refused, as brain-kit does
         out.update(ok=True, text="推上去了。GitLab 令牌读不了（%s），MR 要你自己开：用下面的命令或链接。" %
                    str(exc).split("\n", 1)[0][:200])

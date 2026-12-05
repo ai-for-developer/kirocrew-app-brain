@@ -25,6 +25,8 @@ STOCK = "app.stock: warehouse aaa is gone"
 LABEL = "staging-error"
 HELPER = ("/usr/bin/python3 -I /app/backend/core/team/patrol_reply.py --config /setup/bridge.json --brainkit /kit "
           "--project grp/repo --issue %d")
+if os.name == "nt":     # PowerShell's form there (process.shell_join): the call operator, these plain words bare
+    HELPER = "& " + HELPER
 
 
 @pytest.fixture
@@ -204,9 +206,9 @@ def test_a_fix_goes_to_a_brain_patrol_session_of_its_own_two_at_a_time_counting_
                  "1. 从 main 开分支 %s：git checkout -B %s（" % (branch, branch),
                  "能复现就先写一个测试复现它，再修；跑项目的测试",
                  "git push origin HEAD:%s（不加 --force）" % branch,
-                 "（命令会在描述末尾加上 Closes #1）",
-                 "   %s --open-mr --source %s --target main --title '修复：%s' '描述'" % (HELPER % 1, branch, ZERO),
-                 "   %s --note '回复的话'" % (HELPER % 1)):
+                 "标题和说明都从标准输入读取，第一行是标题（你自己写，不要照抄 Issue 的标题）",
+                 "   %s --open-mr --source %s --target main -" % (HELPER % 1, branch),
+                 "   %s --note -" % (HELPER % 1)):
         assert said in msg, said
     held = w.watch.held()
     assert [(c["kind"], c["key"], c["ref"]) for c in held] == [

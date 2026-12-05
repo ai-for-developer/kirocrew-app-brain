@@ -8,6 +8,7 @@ import json
 import pytest
 
 from appkit import mod
+from brainfix import needs_brainkit
 
 repoids = mod("repoids")
 RepoIds = repoids.RepoIds
@@ -72,6 +73,7 @@ def test_two_apps_on_one_data_dir_never_give_one_id_to_two_paths(tmp_path):
     assert json.loads(f.read_text())["ids"] == dict(SAVED["ids"], **{"/w/x": x, "/w/y": y})
 
 
+@needs_brainkit
 def test_the_settings_page_hears_of_a_damaged_file_and_the_file_stays(tmp_path, home):
     from brainfix import make_project, make_service
     from test_import import started
@@ -87,6 +89,7 @@ def test_the_settings_page_hears_of_a_damaged_file_and_the_file_stays(tmp_path, 
     assert started(fine, fine.status)["repo_ids_problem"] == ""
 
 
+@needs_brainkit
 def test_a_damaged_file_after_a_removal_keeps_the_ids_from_its_copy(tmp_path, home):
     """pay r1, shop r2; the file is cut short and pay is removed: shop stays r2 (it was r1 for that run before)."""
     from brainfix import make_project, make_service

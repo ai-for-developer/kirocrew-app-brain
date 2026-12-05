@@ -57,14 +57,15 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import sqlite3
+import stat
+import sys
 import time
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable, ClassVar, Mapping, Union
 
-from .. import bk, snapshot
+from .. import bk, process as process_utils, snapshot
 from ..constants import accepted_label
 from . import sources
 from .jenkins import RUNNING as BUILD_RUNNING, WAIT_S, Jenkins, Logs, build_path
@@ -722,8 +723,8 @@ class Helper:
     kit_dir: str
 
     def command(self, project: str, iid: int) -> str:
-        return " ".join(shlex.quote(x) for x in (self.python, "-I", self.script, "--config", self.config,
-                                                 "--brainkit", self.kit_dir, "--project", project, "--mr", str(iid)))
+        return process_utils.shell_join((self.python, "-I", self.script, "--config", self.config,
+                                         "--brainkit", self.kit_dir, "--project", project, "--mr", str(iid)))
 
 
 def _quoted(text: str, pad: str) -> list[str]:
@@ -764,12 +765,12 @@ def message(item: PatrolItem, path: str, helper: Helper) -> str:
             "- 提交写清楚改了什么，推到 origin 的 %s：git push origin HEAD:%s（不加 --force）。" % (item.source_branch,
                                                                                   item.source_branch)]
     if any(isinstance(p, Review) for p in item.problems):
-        out += ["- 上面每条评审意见都回复（改了什么，或者为什么不同意），讨论号换成那条意见的：",
-                "  %s --discussion <讨论号> '回复的话'" % cmd]
+        out += ["- 上面每条评审意见都回复（改了什么，或者为什么不同意）。命令的正文从标准输入读取，避免把 MR 内容拼进 shell：",
+                "  %s --discussion <讨论号> -" % cmd]
     if any(isinstance(p, Comment) for p in item.problems):
         out += ["- 上面每条 MR 上的评论都回复一条：它没有讨论可回，就在 MR 上发，先引用它的原话（每行前面加 > ），再说改了什么，"
-                "或者为什么不同意：", "  %s --note '回复的话'" % cmd]
-    out += ["- 最后在 MR 上发一条简短的总结：", "  %s --note '总结的话'" % cmd,
+                "或者为什么不同意。命令的正文从标准输入读取：", "  %s --note -" % cmd]
+    out += ["- 最后在 MR 上发一条简短的总结（正文从标准输入读取）：", "  %s --note -" % cmd,
             "- 有修不了的，用 --note 在 MR 上说清楚修不了什么，然后停下。"]
     return "\n".join(out)
 
@@ -814,7 +815,7 @@ class Workspaces:
     def drop(self, project_id: int, iid: int) -> None:
         """The MR's clone gone: patrol is done with it."""
         if project_id:
-            shutil.rmtree(self.path(project_id, iid), ignore_errors=True)
+            remove_tree(self.path(project_id, iid))
 
     def prepare(self, item: PatrolItem) -> str:
         common = bk.m("common")
@@ -822,13 +823,13 @@ class Workspaces:
         if not os.path.isdir(os.path.join(path, ".git")):
             os.makedirs(self.root, exist_ok=True)
             tmp = "%s.tmp-%d" % (path, os.getpid())       # a clone cut off half-way never passes for the workspace
-            shutil.rmtree(tmp, ignore_errors=True)
+            remove_tree(tmp)
             try:
                 common.git_net(self.root, "clone", "-q", "--no-checkout", self.clone_url.format(project=item.project),
                                tmp, timeout=self.clone_timeout)
                 os.rename(tmp, path)
             finally:
-                shutil.rmtree(tmp, ignore_errors=True)
+                remove_tree(tmp)
         unlock(os.path.join(path, ".git"))
         common.git_net(path, "fetch", "-q", "--prune", "origin", timeout=self.git_timeout)
         for args in (("merge", "--abort"), ("rebase", "--abort")):      # what a cut-off turn left half-done
@@ -843,6 +844,25 @@ class Workspaces:
         if head != item.head_sha:
             raise Moved("origin/%s is at %s, the MR at %s" % (branch, head[:12], item.head_sha[:12]))
         return path
+
+
+def remove_tree(path: str) -> None:
+    """*path* and all in it gone, what cannot go left (ignore_errors). Windows: git writes its objects and packs
+    read-only, and there a read-only file cannot be deleted, so rmtree alone left every clone's .git behind; such a
+    file is made writable and deleted again. POSIX: rmtree as before."""
+    if os.name != "nt":
+        shutil.rmtree(path, ignore_errors=True)
+        return
+
+    def writable(func: Callable[..., Any], name: str, *_: Any) -> None:
+        with contextlib.suppress(OSError):
+            os.chmod(name, stat.S_IWRITE)
+            func(name)
+    with contextlib.suppress(OSError):
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=writable)
+        else:
+            shutil.rmtree(path, onerror=writable)
 
 
 def locked_note(exc: Locked) -> str:

@@ -54,8 +54,9 @@ class Git:
         e.update(GIT_ENV)
         e.update(env or {})
         try:
+            text_opts = {"encoding": "utf-8", "errors": "replace"} if text else {}
             return subprocess.run([GIT_BIN, "-C", cwd or self.repo, *args], capture_output=True, text=text,
-                                  timeout=timeout, env=e)
+                                  timeout=timeout, env=e, **text_opts)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return subprocess.CompletedProcess(args, 124, "" if text else b"", str(exc) if text else str(exc).encode())
 
@@ -91,6 +92,9 @@ class Git:
         return out
 
     def worktrees(self, *, strict: bool = False) -> list[dict[str, Any]]:
+        """git's worktree list. Git for Windows writes a path there with '/' (C:/Users/...); it is made the Windows
+        form, the one every other path of the app has (settings, the work root, KiroCrew's project folder), so they
+        compare equal."""
         out, cur = [], {}
         for line in self._listed(strict, "worktree", "list", "--porcelain").splitlines() + [""]:
             if not line:
@@ -98,7 +102,7 @@ class Git:
                     out.append(cur)
                 cur = {}
             elif line.startswith("worktree "):
-                cur["path"] = line[9:]
+                cur["path"] = os.path.normpath(line[9:]) if os.name == "nt" else line[9:]
             elif line.startswith("HEAD "):
                 cur["head"] = line[5:]
             elif line.startswith("branch "):

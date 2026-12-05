@@ -1121,7 +1121,8 @@ class Service:
         rd = outputs_mod.GitReader(git)
         out = {}
         for sha, cs in changes.items():
-            got = {c["path"]: rd.digest(sha, c["path"]) for c in cs if stages.is_doc(c["path"], intent)}
+            # each sha256 Lean may have recorded for it, space-separated: one but on Windows (GitReader.forms)
+            got = {c["path"]: " ".join(rd.forms(sha, c["path"])) for c in cs if stages.is_doc(c["path"], intent)}
             out[sha] = {p: h for p, h in got.items() if h}
         return out
 
@@ -2019,6 +2020,7 @@ class Service:
         token = await asyncio.to_thread(self._token_present)
         found = await asyncio.to_thread(importer.found_repos, list(self.settings["repos"]), self.settings["work_root"])
         return {"clone_parent": importer.default_parent(self.settings["work_root"]), "work_root": self.settings["work_root"],
+                "platform": "windows" if os.name == "nt" else "posix",
                 "branch": importer.DEFAULT_BRANCH, "token": token, "brainkit_ok": bk.ok(), "found": found}
 
     async def import_inspect(self, body: dict[str, Any]) -> dict[str, Any]:
