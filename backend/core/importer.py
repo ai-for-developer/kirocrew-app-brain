@@ -32,7 +32,6 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import stat
 import subprocess
 import tempfile
@@ -41,8 +40,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
+from urllib.request import url2pathname
 
-from . import bk, crewcheck, identity, problems
+from . import bk, crewcheck, identity, problems, process as process_utils
 from .constants import GIT_BIN
 from .repo import GIT_ENV, Git
 
@@ -71,7 +71,10 @@ PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9]{0,9}$")
 CRED_RE = re.compile(r"(?i)\b((?:https?|ssh|git)://)[^/@\s]+@")
 NOT_GITLAB = {"github.com", "www.github.com", "bitbucket.org", "codeberg.org"}
 SSH_HOST_PREFIXES = ("ssh.", "altssh.")    # a GitLab's SSH-only host name in front of its web host
-FALSE_BIN = shutil.which("false") or "/usr/bin/false"
+if os.name == "nt":
+    FALSE_BIN = os.path.join(os.path.dirname(__file__), "askpass.cmd")
+else:
+    FALSE_BIN = shutil.which("false") or "/usr/bin/false"
 
 CLONE_STEPS = (("clone", "克隆"),)
 KIND_LABEL = {"clone": "克隆", "install": "安装", "upgrade": "更新 kit 文件"}
@@ -97,23 +100,37 @@ class NotARepo(Exception):
 # ---- paths --------------------------------------------------------------------------------------------------------- #
 
 def planted_link(path: str) -> tuple[str, str] | None:
-    """The first symlink on the way to *path* that this OS user (or any user but root) could have made: (the link, where
-    it points). Root's own links (macOS's /tmp, /var, /etc) are system aliases and fine. None: there is none, or the
-    rest of the path does not exist yet."""
-    cur = os.sep
-    for part in [p for p in path.split(os.sep) if p]:
+    """The first symlink on the way to *path* that this OS user could have made: (link, target)."""
+    absolute = Path(os.path.abspath(path))
+    parts = absolute.parts
+    if not parts:
+        return None
+    cur = parts[0]
+    for part in parts[1:]:
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
         except OSError:
             return None
-        if stat.S_ISLNK(st.st_mode) and st.st_uid != 0:
+        owner = getattr(st, "st_uid", 0)
+        if (stat.S_ISLNK(st.st_mode) or _junction(cur, st)) and (os.name == "nt" or owner != 0):
             try:
                 to = os.readlink(cur)
             except OSError:
                 to = "?"
             return cur, to
     return None
+
+
+def _junction(path: str, st: os.stat_result) -> bool:
+    """A directory junction on Windows: a link any user can make there without the symlink privilege (mklink /J),
+    which lstat does not call a symlink. A volume mounted on a folder has the same reparse tag; it is no link."""
+    if os.name != "nt" or getattr(st, "st_reparse_tag", 0) != getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1):
+        return False
+    try:
+        return "\\Volume{" not in os.readlink(path)
+    except OSError:
+        return True
 
 
 def checked_path(raw: Any, what: str = "目录") -> str:
@@ -125,8 +142,9 @@ def checked_path(raw: Any, what: str = "目录") -> str:
         raise ImportFail("%s里有不该有的字符" % what, "invalid_path")
     p = os.path.expanduser(s)
     if not os.path.isabs(p):
-        raise ImportFail("%s要写绝对路径（以 / 或 ~ 开头）：%s" % (what, s), "invalid_path")
-    if ".." in p.split(os.sep):
+        raise ImportFail("%s要写绝对路径（Windows 用 C:\\\\...，macOS/Linux 用 /... 或 ~）：%s" % (what, s),
+                         "invalid_path")
+    if ".." in re.split(r"[\\/]", p):
         raise ImportFail("%s里不要有 ..：直接写完整的路径" % what, "invalid_path")
     p = os.path.normpath(p)
     link = planted_link(p)
@@ -211,16 +229,13 @@ def run_quiet(cmd: list[str], cwd: str, timeout: float, env: dict[str, str] | No
     try:
         p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                             start_new_session=True)
+                             **process_utils.group_kwargs())
     except OSError as exc:
         return subprocess.CompletedProcess(cmd, 127, "", str(exc))
     try:
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except OSError:
-            p.kill()
+        process_utils.kill_group(p)
         out, err = p.communicate()
         return subprocess.CompletedProcess(cmd, 124, out or "", (err or "") + "\n（超过 %d 秒，停掉了）" % timeout)
     return subprocess.CompletedProcess(cmd, p.returncode, out or "", err or "")
@@ -1085,19 +1100,20 @@ def check_url(raw: Any) -> str:
         if sp.password or (sp.username and sp.scheme in ("http", "https")):
             raise ImportFail("地址里不要带用户名、密码或令牌：用 SSH 地址，或者让 git 的凭据管理来登录", "credentials_in_url")
         if sp.scheme == "file":
-            clean_dir(sp.path, "仓库地址（本机路径）")
+            local = url2pathname(("//" + sp.netloc if sp.netloc else "") + sp.path)
+            clean_dir(local, "仓库地址（本机路径）")
         elif not sp.hostname:
             raise ImportFail("地址里没有主机名", "invalid_url")
         return u
     if SCP_RE.match(u):
         return u
-    if u.startswith("/") or u.startswith("~"):
+    if os.path.isabs(os.path.expanduser(u)) or u.startswith("~"):
         return clean_dir(u, "仓库地址（本机路径）")
     raise ImportFail("看不懂这个仓库地址：用 https://…、ssh://…、git@主机:组/仓库.git，或者本机的路径", "invalid_url")
 
 
 def name_from_url(url: str) -> str:
-    tail_ = re.split(r"[/:]", url.rstrip("/"))[-1]
+    tail_ = re.split(r"[/:\\]", url.rstrip("/\\"))[-1]
     return tail_[:-4] if tail_.endswith(".git") else tail_
 
 

@@ -36,12 +36,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, Union
 
-from . import deliveries, family, mrinfo, problems
-
-try:
-    import fcntl
-except ImportError:      # no flock here: only the app's own guard (one hand-over at a time while it runs)
-    fcntl = None  # type: ignore[assignment]
+from . import deliveries, family, filelock, mrinfo, problems, process
 
 TIMEOUT_S = 300
 STATES = ("handed", "committed", "not_labelled", "refused", "timeout", "failed")
@@ -280,18 +275,22 @@ class Busy(Exception):
 @contextlib.contextmanager
 def guard(path: Union[str, os.PathLike]) -> Iterator[Optional[int]]:
     """One brain handoff per requirement, also across a restart of the app: an exclusive flock on *path*, its file
-    handed to brain handoff (run's *hold*), so the lock stays until brain handoff exits, even when the app stops first.
-    Yields the file to hand over; raises Busy while another holds it."""
-    if fcntl is None:
-        yield None
-        return
+    handed to brain handoff on POSIX, so the lock stays until brain handoff exits even when the app stops first.
+    Windows cannot pass this file descriptor to the child; there the lock's note stands in for it: Busy while the
+    brain handoff it names still runs (live_holder, at any age), and ``stop_stale`` stops one past TIMEOUT_S. Yields
+    the file descriptor when it is inheritable, else None; raises Busy while another live app holds it."""
     os.makedirs(os.path.dirname(os.fspath(path)) or ".", exist_ok=True)
-    with open(path, "a") as fh:
+    with open(path, "a+b") as fh:
+        if not filelock.try_lock(fh):
+            raise Busy(str(path))
+        if os.name == "nt" and live_holder(path):
+            # the lock died with the app before a restart; the brain handoff it started may still run
+            filelock.unlock(fh)
+            raise Busy(str(path))
         try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Busy(str(path)) from None
-        yield fh.fileno()
+            yield fh.fileno() if os.name != "nt" else None
+        finally:
+            filelock.unlock(fh)
 
 
 def holder_of(lock: Union[str, os.PathLike]) -> Path:
@@ -307,14 +306,34 @@ def _ps(pid: int, field: str) -> str:
         return ""
 
 
+def _identity(pid: int) -> str:
+    """The process creation identity used to reject a reused PID."""
+    return process.start_identity(pid) if os.name == "nt" else _ps(pid, "lstart")
+
+
+def _command(pid: int) -> str:
+    return process.command_line(pid) if os.name == "nt" else _ps(pid, "command")
+
+
 def note_holder(lock: Union[str, os.PathLike], pid: int) -> None:
     """Write the lock's note when brain handoff starts: its pid, when (this clock), and its start time as ps says it,
     so stop_stale stops only that very process."""
     try:
-        holder_of(lock).write_text(json.dumps({"pid": pid, "started": time.time(), "lstart": _ps(pid, "lstart")}),
+        holder_of(lock).write_text(json.dumps({"pid": pid, "started": time.time(), "lstart": _identity(pid)}),
                                    encoding="utf-8")
     except OSError:
         pass
+
+
+def live_holder(lock: Union[str, os.PathLike]) -> bool:
+    """The brain handoff the lock's note names still runs: the same process (its start time) and a ``handoff``,
+    however long ago it started. guard asks it on Windows, where no child keeps the lock across a restart of the app."""
+    try:
+        h = json.loads(holder_of(lock).read_text(encoding="utf-8"))
+        pid, lstart = int(h["pid"]), str(h["lstart"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return bool(lstart) and _identity(pid) == lstart and "handoff" in _command(pid)
 
 
 def stop_stale(lock: Union[str, os.PathLike]) -> Optional[int]:
@@ -327,17 +346,23 @@ def stop_stale(lock: Union[str, os.PathLike]) -> Optional[int]:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     ran = time.time() - started
-    if ran <= TIMEOUT_S or not lstart or _ps(pid, "lstart") != lstart or "handoff" not in _ps(pid, "command"):
+    if ran <= TIMEOUT_S or not lstart or _identity(pid) != lstart or "handoff" not in _command(pid):
         return None
+    if os.name == "nt":
+        process.terminate_pid(pid)
+        end = time.monotonic() + 15
+        while time.monotonic() < end and _identity(pid) == lstart:
+            time.sleep(0.2)
+        return max(1, round(ran / 60))
     for sig, wait in ((signal.SIGINT, 15), (signal.SIGKILL, 5)):
         try:
             os.killpg(pid, sig)
         except OSError:
             break
         end = time.monotonic() + wait
-        while time.monotonic() < end and _ps(pid, "lstart") == lstart:
+        while time.monotonic() < end and _identity(pid) == lstart:
             time.sleep(0.2)
-        if _ps(pid, "lstart") != lstart:
+        if _identity(pid) != lstart:
             break
     return max(1, round(ran / 60))
 
