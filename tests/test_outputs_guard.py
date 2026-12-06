@@ -9,6 +9,8 @@ import subprocess
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from appkit import BRAINKIT, commit_file, git_repo, mod, sh
 from brainfix import lean, make_project, make_service, needs_brainkit, request_requirements, run, start_in_worktree
 from test_outputs import RELEASE, REQS, call, fold, h, node, rnd, routes, view, waiting  # noqa: F401  (waiting: a fixture)
@@ -20,6 +22,13 @@ AppError = mod("httpkit").AppError
 
 LEDGER = "aidlc-docs/audit/bob-mbp-111111.jsonl"
 BOB_WORDS = "bob 在会话里打的字：这个方案太慢"
+
+
+def symlink_or_skip(source, target):
+    try:
+        os.symlink(str(source), str(target))
+    except OSError:
+        pytest.skip("symbolic link creation is unavailable on this Windows account")
 
 
 def drawer(tmp_path, f):
@@ -70,7 +79,7 @@ def test_config_cannot_colour_or_reprefix_the_diff_nor_an_env_diff_tool_run(tmp_
 def test_a_diff_whose_old_side_is_a_symlink_is_refused(tmp_path):
     repo = git_repo(tmp_path / "pay")
     (tmp_path / "secret.txt").write_text("top secret\n", encoding="utf-8")
-    os.symlink(str(tmp_path / "secret.txt"), str(repo / "notes.md"))
+    symlink_or_skip(tmp_path / "secret.txt", repo / "notes.md")
     sh("git", "-C", repo, "add", "notes.md")
     sh("git", "-C", repo, "commit", "-qm", "a link")
     c1 = sh("git", "-C", repo, "rev-parse", "HEAD").stdout.strip()
@@ -334,7 +343,7 @@ def test_short_relative_named_or_newline_ended_ids_are_400(tmp_path, waiting):
 def test_each_refusal_says_why_and_what_to_do(tmp_path, waiting):
     repo = git_repo(tmp_path / "links")
     base = commit_file(repo, "README.md", "x\n")
-    os.symlink("/etc/hosts", str(repo / "link.md"))
+    symlink_or_skip("/etc/hosts", repo / "link.md")
     sh("git", "-C", repo, "add", "link.md")
     sh("git", "-C", repo, "update-index", "--add", "--cacheinfo", "160000,%s,vendor/kit" % base)
     sh("git", "-C", repo, "commit", "-qm", "a link and a submodule")

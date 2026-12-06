@@ -1,6 +1,7 @@
 """设置: saved settings reload brain-kit and the repos; a repo that is not a brain-kit repo is reported, not fatal."""
 
 import json
+import os
 
 from appkit import BRAINKIT, ROOT, mod
 from brainfix import make_project, make_service, needs_brainkit, run
@@ -68,6 +69,8 @@ def test_the_default_brainkit_is_brainkit_home_then_the_one_bundled_in_the_app_t
     (usual / "brainkit").mkdir(parents=True)
     (usual / "brainkit" / "__init__.py").write_text("", encoding="utf-8")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    if os.name == "nt":                                         # where Python's expanduser looks there
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setattr(bk, "BUNDLED", bundled)
     monkeypatch.setenv("BRAINKIT_HOME", str(tmp_path / "mine"))
     assert bk.default_path() == str(tmp_path / "mine")

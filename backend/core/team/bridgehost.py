@@ -58,7 +58,7 @@ from collections import deque
 from datetime import timedelta
 from typing import Any, Mapping
 
-from .. import bk, deliveries, flowview, lean_view, problems, signin, snapshot
+from .. import bk, deliveries, flowview, lean_view, problems, signin, snapshot, tokens
 from ..constants import APP_ROOT, PYTHON_BIN, VERSION
 from ..repo import Git, Source, read_claim, read_facts
 from ..scrub import scrub_tree
@@ -191,6 +191,9 @@ class TeamRuntime:
             spool, allowed = str(s["spool_dir"]), str(s["allowed_signers"])
             if not os.path.isfile(allowed):
                 raise common.BrainError("找不到 bridge.json signer.allowed_signers：%s" % allowed)
+            if os.name == "nt" and not self.team.get("dev_same_user"):
+                raise common.BrainError("Windows 原生运行机只支持「签名服务和 app 同一个用户」；当前不能提供独立 brainbridge 系统用户隔离。"
+                                        "在设置里启用本机同用户模式，或改在 Linux/macOS 运行机上部署。")
             # the signer's answers come from another OS user: this one must not be able to write them
             writable = any(os.path.isdir(p) and os.access(p, os.W_OK)
                            for p in (os.path.join(spool, "signed"), os.path.join(spool, "refused")))
@@ -211,8 +214,8 @@ class TeamRuntime:
                     raise common.BrainError("runnerd.json 的 spool_dir 和 bridge.json 的不一样")
             rest = bk.m("rest")
             gcfg = cfg.get("gitlab") or {}
-            tok = rest.read_token(gcfg.get("token_env", "BRIDGE_GITLAB_TOKEN"),
-                                  default_file=gcfg.get("token_file", rest.DEFAULT_TOKEN_FILE))
+            tok = tokens.read(rest, gcfg.get("token_env", "BRIDGE_GITLAB_TOKEN"),
+                              default_file=gcfg.get("token_file", rest.DEFAULT_TOKEN_FILE))
             if not gcfg.get("base") or not tok:
                 raise common.BrainError("bridge.json 的 gitlab.base 没写，或者读不到 GitLab token（%s / %s）"
                                         % (gcfg.get("token_env", "BRIDGE_GITLAB_TOKEN"), gcfg.get("token_file", rest.DEFAULT_TOKEN_FILE)))
@@ -234,14 +237,20 @@ class TeamRuntime:
             kc = KiroCrewAdapter(self.loop, self.mgr, common.BrainError)
             self.host = bk.m("bridge.handoff").Bridge(cfg, gl, jira, kc, out=self._out, signer=signer)
             config = os.path.abspath(os.path.expanduser(self.team["bridge_config"]))
+            helper = patrol_mod.Helper(PYTHON_BIN, str(APP_ROOT / "backend" / "core" / "team" / "patrol_reply.py"),
+                                       config, str(bk.root()))
+            try:
+                helper.command("group/project", 1)    # every message's command: refused here, not mid-round
+            except ValueError as exc:
+                raise common.BrainError("MR 巡检和测试环境报错给会话的回复命令写不出来：Python、app 或 bridge.json 的路径里"
+                                        "有命令行放不下的字符（%s）。把它们放到别的路径下再启动团队运行机" % exc) from None
             self.patrol = patrol_mod.Patrol(
                 gl=gl, sessions=kc, kit=self.host.kit, out=self._out,
                 projects=[p["project"] if isinstance(p, dict) else p for p in cfg["projects"]],
                 ledger_path=os.path.join(os.path.dirname(config), "patrol.sqlite"),
                 workspaces=patrol_mod.Workspaces.of(rcfg) if rcfg and rcfg.get("runs_root") and rcfg.get("clone_url")
                 else None,
-                helper=patrol_mod.Helper(PYTHON_BIN, str(APP_ROOT / "backend" / "core" / "team" / "patrol_reply.py"),
-                                         config, str(bk.root())),
+                helper=helper,
                 claims=lambda: sources.held(self), jenkins=Jenkins.of(cfg.get("jenkins"), self.transport),
                 shared=lambda: sources.at_work(self, but=sources.PATROL))
             self.staging = staging_mod.StagingWatch(
@@ -838,9 +847,10 @@ def foreign(path: str) -> bool:
     """*path* and its folder are owned by another OS user and this one cannot write them (the agents run as this
     user: a config they can change is no check at all)."""
     try:
+        uid = os.getuid() if hasattr(os, "getuid") else None
         for p in (path, os.path.dirname(os.path.abspath(path))):
             st = os.stat(p)
-            if st.st_uid == os.getuid() or os.access(p, os.W_OK):
+            if (uid is not None and getattr(st, "st_uid", None) == uid) or os.access(p, os.W_OK):
                 return False
     except OSError:
         return False

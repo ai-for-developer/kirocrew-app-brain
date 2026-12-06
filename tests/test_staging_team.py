@@ -72,10 +72,12 @@ def test_a_round_opens_an_issue_for_a_staging_error_and_gives_its_fix_to_a_sessi
     assert sh("git", "-C", ws, "rev-parse", "HEAD").stdout.strip() == main
     assert sh("git", "-C", ws, "config", "user.email").stdout.strip() == "brain-bot@noreply.invalid"
     told, = [m["content"] for m in gw.msgs[slot] if m["role"] == "user"]
-    helper = "%s -I %s --config %s --brainkit %s --project grp/repo --issue 1" % (
-        mod("constants").PYTHON_BIN, mod("constants").APP_ROOT / "backend" / "core" / "team" / "patrol_reply.py",
-        w.root / "bridge.json", kit_dir)
-    assert helper + " --open-mr --source fix/staging-" in told and helper + " --note '回复的话'" in told
+    # the command as the agent's shell takes it (process.shell_join: shlex on POSIX, PowerShell's & '…' on Windows)
+    helper = mod("process").shell_join((
+        str(mod("constants").PYTHON_BIN), "-I",
+        str(mod("constants").APP_ROOT / "backend" / "core" / "team" / "patrol_reply.py"),
+        "--config", str(w.root / "bridge.json"), "--brainkit", kit_dir, "--project", "grp/repo", "--issue", "1"))
+    assert helper + " --open-mr --source fix/staging-" in told and helper + " --note -" in told
     # the page: the error at work in that session, with the fixture's keys
     item, = seen.body["items"]
     assert (item["state"], item["slot"], item["count"], item["issue"]["iid"]) == ("fixing", slot, 1, 1)

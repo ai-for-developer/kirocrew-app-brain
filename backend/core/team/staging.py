@@ -40,14 +40,13 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import sqlite3
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
-from .. import bk, snapshot
+from .. import bk, process as process_utils, snapshot
 from . import patrol, sources, stagelog
 from .stagelog import ErrorGroup
 
@@ -426,8 +425,8 @@ def stopped_text(row: Row) -> str:
 
 def issue_command(helper: patrol.Helper, project: str, iid: int) -> str:
     """The command a fix session replies on its Issue and opens its MR with (patrol_reply.py --issue)."""
-    return " ".join(shlex.quote(x) for x in (helper.python, "-I", helper.script, "--config", helper.config,
-                                             "--brainkit", helper.kit_dir, "--project", project, "--issue", str(iid)))
+    return process_utils.shell_join((helper.python, "-I", helper.script, "--config", helper.config,
+                                     "--brainkit", helper.kit_dir, "--project", project, "--issue", str(iid)))
 
 
 def message(row: Row, path: str, base: str, helper: patrol.Helper) -> str:
@@ -435,7 +434,6 @@ def message(row: Row, path: str, base: str, helper: patrol.Helper) -> str:
     steps, and the commands to open the MR and reply with."""
     g, iid, br = row.group, row.issue.iid, row.branch
     cmd = issue_command(helper, row.project, iid)
-    title = "修复：" + stagelog.short(g.signature, 60)
     came = ("，它是 MR !%d%s合进来的" % (row.origin.iid, "「%s」" % row.origin.title if row.origin.title else " ")
             if row.origin else "")
     out = ["测试环境报错：%s#%d「%s」 %s" % (row.project, iid, issue_title(row), row.issue.url or ""),
@@ -452,10 +450,11 @@ def message(row: Row, path: str, base: str, helper: patrol.Helper) -> str:
             "接着它做）。" % (base, br, br, br, br),
             "2. 能复现就先写一个测试复现它，再修；跑项目的测试，没过就接着修。提交写清楚改了什么，推上去：git push origin "
             "HEAD:%s（不加 --force）。" % br,
-            "3. 开 MR，标题「%s」，描述写改了什么、怎么验证的（命令会在描述末尾加上 Closes #%d）：" % (title, iid),
-            "   %s --open-mr --source %s --target %s --title %s '描述'" % (cmd, br, base, shlex.quote(title)),
-            "4. 在 Issue 上回复改了什么、MR 在哪：",
-            "   %s --note '回复的话'" % cmd,
+            "3. 开 MR：标题和说明都从标准输入读取，第一行是标题（你自己写，不要照抄 Issue 的标题），后面是说明；"
+            "命令行上不要加别的参数：",
+            "   %s --open-mr --source %s --target %s -" % (cmd, br, base),
+            "4. 在 Issue 上回复改了什么、MR 在哪（正文从标准输入读取）：",
+            "   %s --note -" % cmd,
             "修不了的：不开 MR，用 --note 在 Issue 上说清楚修不了什么，然后停下。"]
     return "\n".join(out)
 

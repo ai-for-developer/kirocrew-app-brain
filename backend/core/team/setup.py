@@ -50,6 +50,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -60,17 +61,12 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from .. import bk, kitmr, snapshot
-from ..constants import APP_ROOT, MERGE_LABEL, PYTHON_BIN, accepted_label
+from .. import bk, filelock, kitmr, process, secure, snapshot
+from ..constants import APP_ROOT, GIT_BIN, MERGE_LABEL, PYTHON_BIN, accepted_label
 from . import issues as issues_mod
 from . import left as left_mod
 from . import patrol as patrol_mod
 from . import signerproc, sources
-
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - not macOS or Linux: nothing keeps two runs apart
-    fcntl = None  # type: ignore[assignment]
 
 ROLES = ("product", "builder", "security", "data")
 ROLE_NAME = {"product": "产品", "builder": "开发", "security": "安全", "data": "数据"}
@@ -455,23 +451,23 @@ class Ctx:
 # ---- one run at a time, the state, the run ---------------------------------------------------------------------- #
 
 class Lock:
-    """One run at a time per root, the app's and the command line's: an flock on <root>/.setup.lock until release()."""
+    """One setup run at a time per root, using flock or a Windows byte-range lock."""
 
     def __init__(self, root: Path) -> None:
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(root / ".setup.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(fd)
-            raise Busy("已经有一次在建了：等它建完再跑") from None
-        self.fd: int | None = fd
+        if os.name == "nt":
+            secure.make_private(root, directory=True)
+        fh = open(root / ".setup.lock", "a+b")
+        if not filelock.try_lock(fh):
+            fh.close()
+            raise Busy("已经有一次在建了：等它建完再跑")
+        self.fh = fh
 
     def release(self) -> None:
-        if self.fd is not None:
-            os.close(self.fd)
-            self.fd = None
+        if self.fh is not None:
+            filelock.unlock(self.fh)
+            self.fh.close()
+            self.fh = None
 
     def __enter__(self) -> "Lock":
         return self
@@ -481,20 +477,18 @@ class Lock:
 
 
 def busy(root: Path) -> bool:
-    """Whether a run holds *root* now, this process's or another's (the lock is taken and given back at once)."""
-    if fcntl is None:
-        return False
+    """Whether another setup run holds *root* now."""
     try:
-        fd = os.open(root / ".setup.lock", os.O_RDWR)
+        fh = open(root / ".setup.lock", "a+b")
     except OSError:
         return False
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return True
+        got = filelock.try_lock(fh)
+        if got:
+            filelock.unlock(fh)
+        return not got
     finally:
-        os.close(fd)
-    return False
+        fh.close()
 
 
 def dumps(doc: Any) -> str:
@@ -505,7 +499,7 @@ def write_file(path: Path, text: str, mode: int = 0o600) -> bool:
     """*text* into *path*, atomically and with *mode*, unless it holds exactly that already. -> whether it was written."""
     try:
         if path.read_text(encoding="utf-8") == text:
-            os.chmod(path, mode)
+            secure.make_private(path) if mode & 0o077 == 0 else os.chmod(path, mode)
             return False
     except (OSError, ValueError):
         pass
@@ -514,7 +508,7 @@ def write_file(path: Path, text: str, mode: int = 0o600) -> bool:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
-        os.chmod(tmp, mode)
+        secure.make_private(tmp) if mode & 0o077 == 0 else os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -737,8 +731,8 @@ def tool(name: str) -> str:
 def run_tool(cmd: list[str], what: str, cwd: Path | None = None, timeout: float = 120) -> str:
     """*cmd*'s output; StepFailed (「<what>没成」 and what it said) when it fails."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                           cwd=str(cwd) if cwd else None)
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                           stdin=subprocess.DEVNULL, cwd=str(cwd) if cwd else None)
     except (OSError, subprocess.SubprocessError) as exc:
         raise StepFailed("%s没成" % what, str(exc)) from None
     if p.returncode != 0:
@@ -1377,6 +1371,8 @@ def step_dirs(ctx: Ctx) -> StepResult:
     made = [d for d in want if not d.is_dir()]
     for d in want:
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == "nt":
+            secure.make_private(d, directory=True)
     return done("建了 %d 个目录" % len(made) if made else "目录都在")
 
 
@@ -1392,6 +1388,8 @@ def step_signing_key(ctx: Ctx) -> StepResult:
             k = Path(tmp) / ps.key.name
             run_tool([keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(k), "-C", "brain-bridge"], "生成签名密钥")
             os.replace(k, ps.key)
+    if os.name == "nt":
+        secure.make_private(ps.key)
     pub = run_tool([keygen, "-y", "-f", str(ps.key)], "读签名密钥的公钥").split()
     if len(pub) < 2:
         raise StepFailed("签名密钥 %s 读不出公钥：它坏了的话，删掉它再跑一次" % ps.key)
@@ -1412,7 +1410,7 @@ OWNED: dict[str, dict[str, tuple[str, ...] | None]] = {
                     "max_per_repo": None, "pseudonym_salt": None, "kirocrew": ("agent", "memory_mode"),
                     "signer": ("type", "spool_dir", "allowed_signers", "timeout"), "jenkins": None, "team_status": None},
     "runnerd.json": dict.fromkeys(("spool_dir", "cache_dir", "runs_root", "allowed_signers", "clone_url", "kit_dir",
-                                   "agent_spec", "git_name", "git_email")),
+                                     "agent_spec", "git_name", "git_email") + (("hook_path",) if os.name == "nt" else ())),
     "signer.json": {"brainkit": None, "spool": None, "signing_key": None, "projects": None, "gitlab": _GITLAB,
                     "identities": None, "vouchers_dir": None, "publish_vouchers": None, "ledger": None,
                     "pseudonym_salt": None, "bridge_users": None},
@@ -1569,9 +1567,28 @@ def runnerd_doc(ctx: Ctx) -> dict[str, Any]:
             raise StepFailed("找不到运行机推送用的令牌 %s：再跑一次" % tilde(ps.token("bot")))
         ctx.remember(tok)
         clone = with_token(clone, tok)
-    return {"spool_dir": str(ps.spool), "cache_dir": str(ps.cache), "runs_root": str(ps.runs),
-            "allowed_signers": str(ps.allowed), "clone_url": clone, "kit_dir": str(ps.kit_dir),
-            "agent_spec": str(ps.agent_spec), "git_name": push["git_name"], "git_email": push["git_email"]}
+    doc = {"spool_dir": str(ps.spool), "cache_dir": str(ps.cache), "runs_root": str(ps.runs),
+           "allowed_signers": str(ps.allowed), "clone_url": clone, "kit_dir": str(ps.kit_dir),
+           "agent_spec": str(ps.agent_spec), "git_name": push["git_name"], "git_email": push["git_email"]}
+    if os.name == "nt":
+        doc["hook_path"] = windows_hook_path()
+    return doc
+
+
+def windows_hook_path() -> str:
+    """runnerd.json hook_path on Windows: the PATH Lean's hook takes git and ssh-keygen from in runner mode, only their
+    install folders (as /usr/bin:/bin on POSIX), never this process's PATH, whose folders a session could write a fake
+    git or ssh-keygen to. Git for Windows' own ssh-keygen (usr\\bin, OpenSSH 9) comes before the one Windows ships
+    (System32\\OpenSSH, older than 8.0 on some Windows 10 builds, which has no ``-Y sign``/``-Y verify``)."""
+    git_dir = os.path.dirname(GIT_BIN) if os.path.isabs(GIT_BIN) else ""
+    git_root = os.path.dirname(git_dir) if os.path.basename(git_dir).lower() in ("cmd", "bin") else ""
+    system = os.environ.get("SystemRoot") or r"C:\Windows"
+    keygens = ([os.path.join(git_root, "usr", "bin")] if git_root else []) + [os.path.join(system, "System32", "OpenSSH")]
+    ssh_dir = next((d for d in keygens if os.path.isfile(os.path.join(d, "ssh-keygen.exe"))), "")
+    if not git_dir or not ssh_dir:
+        raise StepFailed("找不到 Git for Windows 或 ssh-keygen 的安装目录：运行机上 Lean 的拦截要用它们",
+                         "git: %s; ssh-keygen: 看过 %s" % (GIT_BIN, "、".join(keygens)))
+    return os.pathsep.join(dict.fromkeys([git_dir, ssh_dir]))
 
 
 def signer_doc(ctx: Ctx, salt: str) -> dict[str, Any]:
@@ -1593,12 +1610,81 @@ def signer_doc(ctx: Ctx, salt: str) -> dict[str, Any]:
 
 # ---- 11 the brain-run agent ------------------------------------------------------------------------------------- #
 
+def windows_hook_command(command: str) -> str:
+    """One hook command brain-kit wrote (``shlex.quote``d words) as a cmd.exe command line, every ``\\`` in its words
+    as ``/``. brain-kit checks the spec itself (cli.runner_hook_problems: in ``brain-runnerd setup``, before each
+    workspace and on the 运行机 page) by ``shlex.split``, which drops the backslashes of an unquoted word
+    (``C:\\x\\python.exe`` reads as ``C:xpython.exe``, no absolute path), and by finding ``.kiro/brain/lean-hook.py`` in
+    the command, which a Windows path to the adapter never holds. cmd.exe and Python take ``/`` in a path as they take
+    ``\\``. The same rewrite is in _RUNNERD_WINDOWS (brain-runnerd's own process)."""
+    return process.cmd_join([word.replace("\\", "/") for word in shlex.split(command)])
+
+
+# brain-runnerd setup on Windows: brain-kit's own bin/brain-runnerd, with runner_spec's hook commands rewritten as
+# windows_hook_command does, so the spec brain-kit writes is the one KiroCrew runs, its own check passes on it, and a
+# rerun finds it up to date. argv: the app's backend/core/process.py (loaded by its file: -I imports nothing of the
+# app by name), bin/brain-runnerd, then brain-runnerd's arguments.
+_RUNNERD_WINDOWS = r"""
+import importlib.util, os, runpy, shlex, sys
+spec = importlib.util.spec_from_file_location("_brain_app_process", sys.argv[1])
+proc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(proc)
+script = sys.argv[2]
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(script))))
+from brainkit.bridge import runnerd
+made = runnerd.runner_spec
+def runner_spec(kit, config_path, python):
+    out = made(kit, config_path, python)
+    for rows in out["hooks"].values():
+        for row in rows:
+            row["command"] = proc.cmd_join([w.replace("\\", "/") for w in shlex.split(row["command"])])
+    return out
+runnerd.runner_spec = runner_spec
+sys.argv = [script] + sys.argv[3:]
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+def windows_hook_commands(path: Path) -> None:
+    """Rewrite brain-kit's POSIX hook strings as safe Windows command lines.
+
+    brain-kit writes its hooks with ``shlex.quote``.  KiroCrew (0.14) runs an agent
+    spec's hook command on Windows as ``%ComSpec% /c "<command>"``, where POSIX single
+    quotes do not protect paths with spaces.  ``cmd_join`` double-quotes every word
+    that is not plain (so ``C:\\Program Files (x86)\\...`` is one word) and refuses the
+    characters cmd.exe expands even inside quotes (``%``, ``!``, ``"``).
+    """
+    spec = parse_json(read_secret(path))
+    hooks = spec.get("hooks") if isinstance(spec, dict) else None
+    if not isinstance(hooks, dict):
+        raise StepFailed("brain-run 没写出 hooks，不能安全地在 Windows 上启动")
+    changed = False
+    try:
+        for entries in hooks.values():
+            if not isinstance(entries, list):
+                raise ValueError("hook entries are not a list")
+            for entry in entries:
+                command = entry.get("command") if isinstance(entry, dict) else None
+                if not isinstance(command, str) or not command:
+                    raise ValueError("hook has no command")
+                entry["command"] = windows_hook_command(command)
+                changed = True
+    except (ValueError, TypeError) as exc:
+        raise StepFailed("brain-run 的 Windows hook 命令不安全", str(exc)) from None
+    if not changed:
+        raise StepFailed("brain-run 没写出 hooks，不能安全地在 Windows 上启动")
+    write_file(path, dumps(spec))
+
+
 def step_agent(ctx: Ctx) -> StepResult:
     """The runner's agent, written by brain-kit itself: `brain-runnerd --config runnerd.json setup`."""
     ps = ctx.paths
     cmd = [ps.python, "-I", str(ps.kit_dir / "bin" / "brain-runnerd"), "--config", str(ps.runnerd_json), "setup"]
+    if os.name == "nt":     # brain-kit writes POSIX hook commands: written for cmd.exe as it writes them
+        cmd[2:3] = ["-c", _RUNNERD_WINDOWS, str(APP_ROOT / "backend" / "core" / "process.py"), cmd[2]]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, cwd=str(ps.root))
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                           stdin=subprocess.DEVNULL, cwd=str(ps.root))
     except (OSError, subprocess.SubprocessError) as exc:
         raise StepFailed("brain-runnerd 跑不起来", str(exc)) from None
     out = (p.stdout or "").strip()

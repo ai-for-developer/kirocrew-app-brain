@@ -132,6 +132,8 @@ def test_bridge_json_s_jenkins_is_read_where_team_mode_starts_and_a_new_jenkins_
     token = w.root / "jenkins-token"
     token.write_text(jk.token + "\n")
     token.chmod(0o600)
+    if os.name == "nt":                  # Windows: the ACL says who reads it, not the mode
+        mod("secure").make_private(token)
     bridge = w.root / "bridge.json"
     block = {"base": JENKINS_BASE, "user": jk.user, "token_file": str(token)}
     bridge.write_text(json.dumps(dict(json.loads(bridge.read_text()), jenkins=block)))
