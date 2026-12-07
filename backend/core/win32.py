@@ -20,6 +20,7 @@ SE_FILE_OBJECT = 1
 DACL_SECURITY_INFORMATION = 0x4
 ACCESS_ALLOWED_ACE_TYPE = 0
 ACCESS_DENIED_ACE_TYPE = 1
+INHERIT_ONLY_ACE = 0x08
 ProcessCommandLineInformation = 60
 STATUS_INFO_LENGTH_MISMATCH = 0xC0000004 - (1 << 32)
 STATUS_BUFFER_OVERFLOW = 0x80000005 - (1 << 32)
@@ -246,7 +247,10 @@ def allowed_sids(path: str) -> list[str] | None:
             ace = ctypes.c_void_p()
             if not _adv.GetAce(dacl, i, ctypes.byref(ace)):
                 return None
-            kind = _AceHeader.from_address(ace.value).AceType
+            head = _AceHeader.from_address(ace.value)
+            kind = head.AceType
+            if head.AceFlags & INHERIT_ONLY_ACE:
+                continue        # applies only to what is made inside a folder, never to *path* itself
             if kind == ACCESS_ALLOWED_ACE_TYPE:
                 # ACCESS_ALLOWED_ACE: header (4 bytes), Mask (4 bytes), then the SID
                 sid = _sid_text(ace.value + ctypes.sizeof(_AceHeader) + 4)

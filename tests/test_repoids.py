@@ -131,3 +131,17 @@ def test_without_a_good_copy_no_repo_is_numbered_until_it_is_rebuilt_from_the_re
     assert "shop" in got["text"] and "pay" in got["text"], got["text"]
     assert [(r["repo"], r["key"]) for r in ov["rows"]] == [("r2", "SHOP-1")]
     assert json.loads((data / "repo_ids.json").read_text())["ids"] == {str(shop): "r2", str(pay): "r3"}
+
+
+def test_a_lock_held_past_the_wait_says_so_in_words(tmp_path, monkeypatch):
+    filelock = mod("filelock")
+    monkeypatch.setattr(repoids, "LOCK_WAIT_S", 0.2)
+    ids = RepoIds(tmp_path / "repo_ids.json")
+    with open(tmp_path / "repo_ids.json.lock", "a+b") as other:
+        assert filelock.try_lock(other)
+        try:
+            with pytest.raises(filelock.LockTimeout, match="另一个 Brain 交付进程正在改仓库编号的记录"):
+                ids.of([A])
+        finally:
+            filelock.unlock(other)
+    assert ids.of([A]) == {A: "r1"}

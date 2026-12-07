@@ -738,3 +738,21 @@ def test_pure_helpers():
     assert fail("fatal: unable to access 'https://h/': Could not resolve host: h") == "unreachable"
     assert fail("whatever", 124) == "timeout"
     assert importer.planted_link(os.path.realpath("/tmp")) is None
+
+
+def test_core_autocrlf_true_is_a_warning_with_its_fix():
+    """Git for Windows' installer sets core.autocrlf=true: the checkout's text files become CRLF and approved pages can
+    look changed since their approval."""
+    importer = mod("importer")
+
+    class G:
+        def __init__(self, value):
+            self.value = value
+
+        def out(self, *args):
+            assert args == ("config", "--get", "core.autocrlf")
+            return self.value
+
+    assert "core.autocrlf=true" in importer.autocrlf_problem(G("true\n"))
+    assert importer.autocrlf_problem(G("false")) == importer.autocrlf_problem(G("input")) == importer.autocrlf_problem(G("")) == ""
+    assert "git config core.autocrlf false" in importer.AUTOCRLF_TODO

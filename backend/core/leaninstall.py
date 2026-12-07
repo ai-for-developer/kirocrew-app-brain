@@ -26,6 +26,8 @@ from typing import Any, Callable
 
 KIT_STEP = re.compile(r"^kit_step\(\) \{\npython3 -I - .*?<<'PY'\n(?P<code>.*?)\nPY\n\}", re.M | re.S)
 OLD_SKILLS = ("aidlc-lean-spec", "aidlc-lean-build")
+# the app's git (constants.GIT_BIN takes the same override); brain-kit itself runs the git on PATH
+GIT = os.environ.get("BRAIN_APP_GIT") or "git"
 # sha256 of the install.sh versions whose shell steps install() redoes (LF line ends): AI-DLC Lean as brain-kit 432fe84
 # vendors it. Another install.sh may do other steps, so it is refused rather than half done; add its hash once
 # install() has been checked against it (tests/test_leaninstall.py compares the files with bash install.sh's).
@@ -86,7 +88,7 @@ def install(repo: str, lean_src: str, extra: tuple = (), *, python: str = sys.ex
                    "aidlc-docs/lean.json.\n  Installing now would drop its mode, checks and protected_paths, so "
                    "nothing was changed.\n  Move it yourself, check the paths in it, commit, and re-run this "
                    "installer.", False)
-    is_git = _run(["git", "rev-parse", "--show-toplevel"], target).returncode == 0
+    is_git = _run([GIT, "rev-parse", "--show-toplevel"], target).returncode == 0
 
     def kit_step(mode: str, part_way: bool) -> None:
         p = _run([python, "-I", "-", mode, here, "0", "1" if is_git else "0", "0"], target, code)
@@ -98,7 +100,7 @@ def install(repo: str, lean_src: str, extra: tuple = (), *, python: str = sys.ex
     try:
         if not is_git:
             out.append("note: %s is not a git repo; running git init\n" % repo)
-            p = _run(["git", "init", "-q"], target)
+            p = _run([GIT, "init", "-q"], target)
             if p.returncode != 0:
                 raise fail(p.stderr or p.stdout, True)
         for d in ("hooks", "steering", "skills", "aidlc-lean"):

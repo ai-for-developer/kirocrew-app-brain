@@ -75,7 +75,7 @@ def test_bad_ids_are_refused_before_anything_runs(tmp_path):
 
 def test_settings_are_checked_before_they_are_saved(tmp_path, home):
     svc, r = build(tmp_path)
-    resp = call(r[("POST", "/settings")], json_body={"repos": ["relative/path"], "work_root": "/tmp/elsewhere",
+    resp = call(r[("POST", "/settings")], json_body={"repos": ["relative/path"], "work_root": str(tmp_path / "elsewhere"),
                                                      "team": {"enabled": True}})
     assert resp.status == 400 and "绝对路径" in resp.body["error"] and "workplace" in resp.body["error"]
     assert "就要填「桥的配置文件」" in resp.body["error"]       # 设置's own label, not team.bridge_config
@@ -190,3 +190,16 @@ def test_a_brainkit_without_flows_is_refused_as_too_old(tmp_path):
         assert got["ok"] is False and got["error"] == "brain-kit 太旧（没有 flows）：要 %s 或更新的版本" % bk.VERSION_NEEDED
     finally:
         bk.unload()
+
+
+def test_a_lock_another_process_holds_too_long_is_a_409_in_words_not_a_500():
+    """repoids' and the sessions folder lock's wait ends in filelock.LockTimeout (on macOS and Linux too): the route
+    answers it as 409 busy with its message."""
+    from appkit import mod
+
+    async def held(_request):
+        raise mod("filelock").LockTimeout("另一个 Brain 交付进程正在改仓库编号的记录（等了 10 秒）：等一会儿再试一次")
+
+    kit = mod("httpkit").Kit(FakeWeb(), is_owner=lambda _r: True)
+    resp = call(kit.guarded(held))
+    assert (resp.status, resp.body["code"]) == (409, "busy") and "等一会儿再试一次" in resp.body["error"]

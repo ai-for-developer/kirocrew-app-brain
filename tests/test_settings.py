@@ -114,7 +114,7 @@ def test_an_install_is_personal_unless_marked_the_team_server_and_one_in_team_mo
     the team server (the live runner keeps running); a team server may have team mode off, a personal install never on."""
     settings = mod("settings")
     assert settings.defaults()["role"] == "personal" and settings.check({})[0]["role"] == "personal"
-    team = {"enabled": True, "bridge_config": "/srv/brain/bridge.json", "runnerd_config": "", "dev_same_user": False}
+    team = {"enabled": True, "bridge_config": os.path.abspath("/srv/brain/bridge.json"), "runnerd_config": "", "dev_same_user": False}
     (tmp_path / "runner.json").write_text(json.dumps({"team": team}))
     (tmp_path / "laptop.json").write_text(json.dumps({"team": {"enabled": False}}))
     runner = settings.load(tmp_path / "runner.json")
@@ -133,8 +133,8 @@ def test_a_0_4_2_team_server_upgraded_with_team_mode_off_is_still_the_team_serve
     """Its owner had switched 团队模式 off (maintenance) before the upgrade: the bridge's config file it names says
     what the machine is, so 团队模式 and 一键建运行机 stay in 设置."""
     settings = mod("settings")
-    team = {"enabled": False, "bridge_config": "/Users/x/.brain/team-setup/bridge.json",
-            "runnerd_config": "/Users/x/.brain/team-setup/runnerd.json", "dev_same_user": True}
+    team = {"enabled": False, "bridge_config": os.path.abspath("/Users/x/.brain/team-setup/bridge.json"),
+            "runnerd_config": os.path.abspath("/Users/x/.brain/team-setup/runnerd.json"), "dev_same_user": True}
     (tmp_path / "settings.json").write_text(json.dumps({"repos": [], "team": team}))
     got = settings.load(tmp_path / "settings.json")
     assert (got["role"], got["team"]) == ("team_server", team)

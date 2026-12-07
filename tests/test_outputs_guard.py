@@ -250,7 +250,8 @@ def test_a_file_well_under_4_mb_answers_in_a_second_whatever_its_characters(tmp_
     t = time.perf_counter()
     view(f, ref=r1, path="ids.txt")
     took = time.perf_counter() - t
-    assert took < 1.0, "a 60 kB file took %.1f s" % took
+    # the regression took 4 s; Windows starts git show far slower, more so under a parallel test run
+    assert took < (2.0 if os.name == "nt" else 1.0), "a 60 kB file took %.1f s" % took
 
 
 @needs_brainkit

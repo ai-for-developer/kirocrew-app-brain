@@ -84,14 +84,9 @@ def test_runner_config_carries_a_windows_hook_path(tmp_path):
     assert doc["hook_path"] and os.path.dirname(setup.GIT_BIN) in doc["hook_path"]
 
 
-def test_windows_runner_hook_commands_use_windows_quoting(tmp_path):
-    spec = tmp_path / "brain-run.json"
+def test_windows_runner_hook_commands_use_windows_quoting():
     command = "'/Program Files/Python/python.exe' -I '/Program Files/brain kit/runner hook.py' --runner 'C:/Brain Config/runnerd.json' preToolUse"
-    spec.write_text(json.dumps({"hooks": {"preToolUse": [{"command": command}]}}), encoding="utf-8")
-
-    setup.windows_hook_commands(spec)
-
-    got = json.loads(spec.read_text(encoding="utf-8"))["hooks"]["preToolUse"][0]["command"]
+    got = setup.windows_hook_command(command)
     assert "'" not in got
     assert '"/Program Files/Python/python.exe"' in got
     assert '"/Program Files/brain kit/runner hook.py"' in got
@@ -381,3 +376,49 @@ def test_process_command_line_and_timeout_group_are_available():
     finally:
         if child.poll() is None:
             child.kill()
+
+
+def test_python_bin_is_never_a_store_alias_and_prefers_py_3(monkeypatch, tmp_path):
+    constants = mod("constants")
+    alias = tmp_path / "Microsoft" / "WindowsApps" / "python.exe"
+    alias.parent.mkdir(parents=True)
+    alias.write_bytes(b"")
+    assert constants.windows_store_alias(str(alias)) and not constants.windows_store_alias(sys.executable)
+    monkeypatch.setattr(constants, "_py_launcher", lambda: "")
+    monkeypatch.setattr(constants._shutil, "which", lambda name, *a, **k: str(alias) if name == "python" else None)
+    assert str(alias) not in constants._windows_python() and constants._windows_python()[0] == sys.executable
+    monkeypatch.setattr(constants, "_py_launcher", lambda: sys.executable)
+    assert constants._windows_python()[0] == sys.executable
+
+
+def test_py_launcher_names_a_real_interpreter_when_there_is_one():
+    got = mod("constants")._py_launcher()
+    assert got == "" or (os.path.isfile(got) and not mod("constants").windows_store_alias(got))
+
+
+def test_the_agent_fix_refuses_while_the_apps_python_is_a_store_alias(monkeypatch, tmp_path):
+    crewcheck = mod("crewcheck")
+    monkeypatch.setattr(crewcheck, "PYTHON_BIN", str(tmp_path / "WindowsApps" / "python.exe"))
+    with pytest.raises(RuntimeError, match="Microsoft Store"):
+        crewcheck.fix_agent()
+
+
+def test_an_inherit_only_entry_for_others_does_not_make_a_folder_shared(tmp_path):
+    folder = tmp_path / "private"
+    folder.mkdir()
+    secure.make_private(folder, directory=True)
+    assert secure.is_private(folder)
+    # Users may read what is made inside later, but not the folder itself
+    subprocess.run(["icacls.exe", str(folder), "/grant", "*S-1-5-32-545:(OI)(CI)(IO)R"], capture_output=True,
+                   check=True)
+    assert secure.is_private(folder)
+    subprocess.run(["icacls.exe", str(folder), "/grant", "*S-1-5-32-545:R"], capture_output=True, check=True)
+    assert not secure.is_private(folder)
+
+
+def test_an_unchanged_secret_file_is_not_given_its_acl_again(tmp_path, monkeypatch):
+    path = tmp_path / "bridge-token"
+    assert setup.write_file(path, "secret\n")
+    calls = []
+    monkeypatch.setattr(secure, "make_private", lambda *a, **k: calls.append(a))
+    assert not setup.write_file(path, "secret\n") and calls == []
