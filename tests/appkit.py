@@ -249,7 +249,7 @@ def git_repo(path: Path) -> Path:
 def commit_file(repo: Path, rel: str, text: str, msg: str = "c") -> str:
     p = Path(repo) / rel
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text, encoding="utf-8")
+    p.write_bytes(text.encode("utf-8"))      # LF as written, on Windows too (write_text would make every \n a \r\n)
     sh("git", "-C", repo, "add", "--", rel)
     sh("git", "-C", repo, "commit", "-q", "-m", msg)
     return sh("git", "-C", repo, "rev-parse", "HEAD").stdout.strip()

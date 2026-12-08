@@ -842,6 +842,19 @@ def choices(top: str, *, purpose: str = "install", cfg: dict[str, Any] | None = 
 
 # ---- 检查 (read only) ----------------------------------------------------------------------------------------------- #
 
+AUTOCRLF_TODO = ("在这个仓库里运行 git config core.autocrlf false（只改这个仓库），再把文件重新检出：git checkout -- . "
+                 "（会丢掉没提交的改动，先提交）")
+
+
+def autocrlf_problem(g: Any) -> str:
+    """Why core.autocrlf=true (Git for Windows' installer default) is a problem here, or "": git then writes the
+    checkout's text files with CRLF, while Lean pins an approved page by its bytes as committed (LF), so pages read from
+    the disk can look changed since their approval (stale) though nobody edited them."""
+    if (g.out("config", "--get", "core.autocrlf") or "").strip().lower() != "true":
+        return ""
+    return "git 设了 core.autocrlf=true：工作区里的文件换成了 CRLF，批过的页面会看起来像是批了以后又改过"
+
+
 def row(cid: str, level: str, label: str, why: str, todo: str = "") -> dict[str, str]:
     return {"id": cid, "level": level, "label": label, "why": why, "todo": todo}
 
@@ -967,6 +980,9 @@ def inspect(raw: Any, *, listed: dict[str, str], records: Records, who: identity
                                                                                else ""), todo))
     else:
         checks.append(row("clean", "OK", "工作区", "没有没提交的改动"))
+    crlf = autocrlf_problem(g)
+    if crlf:
+        checks.append(row("crlf", "WARN", "换行符", crlf, AUTOCRLF_TODO))
     rec = records.get(top)
     pend = None if has_kit else pending_state(top, rec, token=token)
     on_default = bool(d) and any(has_at(g, r, KIT) for r in ("refs/remotes/origin/" + d, "refs/heads/" + d))

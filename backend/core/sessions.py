@@ -764,7 +764,7 @@ class SessionManager:
                 deadline = time.monotonic() + FOLDER_LOCK_WAIT_S
                 while not filelock.try_lock(fh):
                     if time.monotonic() >= deadline:
-                        raise TimeoutError("另一个 Brain 进程正在整理 KiroCrew 文件夹：等它结束后再试一次")
+                        raise filelock.LockTimeout("另一个 Brain 进程正在整理 KiroCrew 文件夹：等它结束后再试一次")
                     await asyncio.sleep(0.05)
                 try:
                     yield

@@ -47,7 +47,7 @@ from typing import Any
 from . import bk
 from . import problems as P
 from . import process as process_utils
-from .constants import LOCAL_AGENT, OLD_AGENT, PYTHON_BIN, kirocrew_bin
+from .constants import LOCAL_AGENT, OLD_AGENT, PYTHON_BIN, kirocrew_bin, windows_store_alias
 
 NEEDS = ("CREW_HOOK", "CREW_EVENTS", "agent_hook_commands", "missing_lean_hooks", "add_lean_hooks",
          "runner_kit_problems")
@@ -160,7 +160,7 @@ def _first_word(command: str) -> str:
 def _python_runs(word: str) -> bool:
     """Windows: *word* is a Python cmd.exe starts as written: an absolute path to a file that exists, not one of the
     Microsoft Store's app execution aliases (…\\WindowsApps\\python3.exe opens the Store, or fails)."""
-    return os.path.isabs(word) and os.path.isfile(word) and "\\windowsapps\\" not in os.path.normcase(word) + "\\"
+    return os.path.isabs(word) and os.path.isfile(word) and not windows_store_alias(word)
 
 
 def windows_unstartable(cli: Any, spec: dict[str, Any]) -> list[tuple[str, str]]:
@@ -393,6 +393,11 @@ def not_ready(rows: list[dict[str, Any]]) -> str:
 
 
 def fix_agent() -> str:
+    if os.name == "nt" and not _python_runs(PYTHON_BIN):
+        # the hooks would start with a Python that does not run either, and be flagged again right after the fix
+        raise RuntimeError("没改：这台 Windows 上找不到能用的 Python（现在是 %s：不是一个存在的 python.exe 的完整路径，或者是"
+                           " Microsoft Store 的别名）。从 python.org 装 Python 3（勾上 py 启动器），或者把环境变量 "
+                           "BRAIN_APP_PYTHON 设成 python.exe 的完整路径，重启 KiroCrew 后再点一次" % PYTHON_BIN)
     cli = bk.m("cli")
     path, name = agent_path(), crew_agent()
     if not os.path.exists(path):

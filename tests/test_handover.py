@@ -368,7 +368,9 @@ def test_a_push_stopped_at_the_time_limit_leaves_the_button_for_the_next_click(t
         alice_token(home)
         sh("git", "-C", wt, "remote", "set-url", "--push", "origin", "ssh://git@127.0.0.1/x.git")
         monkeypatch.setenv("GIT_SSH_COMMAND", "sh -c 'sleep 30' --")
-        monkeypatch.setattr(handover, "run", functools.partial(handover.run, timeout=5))
+        # long enough for brain handoff to commit before the push hangs: Windows starts each git and Python process
+        # far slower, more so under a parallel test run; the push still sleeps past it
+        monkeypatch.setattr(handover, "run", functools.partial(handover.run, timeout=15 if os.name == "nt" else 5))
         (r,), detail = handoff(make_service(tmp_path, [repo]), 1)
     finally:
         srv.stop()

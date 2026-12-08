@@ -12,8 +12,10 @@ app、怎么配团队运行机。
 ## 1. 前提
 
 1. KiroCrew 0.11 或更新，已经装好并登录。
-2. macOS、Linux，或 Windows 10/11。**原生 Windows 是试验性的（experimental）**：完整流程已经在一台真实的 Windows 机器上
-   从头走过一遍；团队运行机只支持「签名服务和 app 同一个用户」。哪些验证过、哪些没有，见文末「还没实测的」。
+2. macOS、Linux，或 Windows 10/11。**原生 Windows 是试验性的（experimental）**：真实 GitLab 上的完整流程还没在 Windows 上
+   走过；团队运行机只支持「签名服务和 app 同一个用户」。**Windows 目前只能从本机目录安装**（见下面「Windows 本地
+   源码开发」）：`release` 分支现在的版本还不含 Windows 支持（在 Windows 上它能装上，但装的是旧版）。哪些验证过、哪些没有，见文末
+   「还没实测的」。
 3. 这台机器上有 `git` 和 Python（3.8 或更新）。macOS/Linux 命令通常是 `python3`，Windows 通常是 `python`。
    macOS 上没有的话，运行 `xcode-select --install`。
 
@@ -32,15 +34,19 @@ app、怎么配团队运行机。
 
 升级：有新版时，app 顶上 **Brain 交付** 旁边会写「有新版 v…」。到 KiroCrew 的 **Apps** → **Discover（发现）** →
 **更新（Updates）**，在 **Brain 交付** 那一行点 **更新（Update）**。数据和设置都留着。这个提示是 KiroCrew 给的：
-只有按上面从 GitHub 的 release 分支装的 app 才有；从本机目录装的，重新运行本地准备脚本并在 **Apps → Library** 选择
+只有按上面从 GitHub 的 release 分支装的 app 才有。从本机目录装的：macOS/Linux 重新运行 `scripts/dev-install.sh`
+（README 的开发说明）；Windows 重新运行下面的 `scripts\windows-prepare.ps1`，再在 **Apps → Library** 选择
 **更新（Update）**。
+
+上面这几步（从 `release` 分支安装）是 macOS 和 Linux 的。Windows 先看下一节。
 
 ### Windows 本地源码开发
 
-`release` 分支是 Windows、macOS、Linux 的正式安装来源：它包含由发布脚本按固定 commit 组装的 brain-kit 和
-AI-DLC Lean，安装时不需要 Node.js 或另一个 brain-kit 检出。
+macOS 和 Linux 从 `release` 分支安装：它包含由发布脚本按固定 commit 组装的 brain-kit 和 AI-DLC Lean，安装时不需要
+Node.js 或另一个 brain-kit 检出。原生 Windows 现在**只能从本机目录安装**：`release` 分支现在的版本还不含 Windows 支持，
+下一次发布以后才会有（现在从它装能装上，但装的是不支持 Windows 的旧版）。
 
-仅当你在本机修改 `main` 源码、需要从本机目录安装时，才在 PowerShell 里运行准备脚本。它从两个**指定 commit**导出
+在 Windows 上，或者在本机修改 `main` 源码、需要从本机目录安装时，在 PowerShell 里运行准备脚本。它从两个**指定 commit**导出
 brain-kit 和 Lean 到被 Git 忽略的 `vendor/` 目录，构建 UI；不会把 vendor 内容提交到源码分支。
 
 ```powershell
@@ -94,8 +100,13 @@ brain-kit 和 Lean 里有几处只在 POSIX 上能跑的步骤，app 在 Windows
 - 签名和运行机验签用 `ssh-keygen -Y sign/verify`，要 OpenSSH 8.0 或更新。运行机上 Lean 的拦截先用 Git for Windows 自带的
   `usr\bin\ssh-keygen.exe`，没有才用 Windows 自带的 `System32\OpenSSH`（一些 Windows 10 版本是 7.x，不够）。
   `ssh -V` 可以看版本。
-- 会话在 Windows PowerShell 5.1 里用管道把中文传给回复命令时，要先设 `$OutputEncoding = [Text.UTF8Encoding]::new($false)`，
-  否则中文会变成 `?`。PowerShell 7 默认就是 UTF-8。
+- KiroCrew（KAS）会话在 Windows 上的 shell 是 Windows PowerShell 5.1：它用管道把文字传给程序时按 ASCII 编码
+  （`$OutputEncoding`），中文会变成 `?`。所以 MR 巡检和测试环境报错发给会话的消息在 Windows 上不用管道：让会话先用写文件
+  工具把回复写进工作区旁边的 UTF-8 文件（`<工作区>-reply.txt`），回复命令用 `--text-file` 读它。macOS/Linux 上照旧走标准输入。
+- 设置页的「补上 Lean 的拦截」在 Windows 上只用一个真实存在的 Python：先用 `py -3` 找到的，再用 PATH 上的 `python`，
+  都不用 Microsoft Store 的别名（`…\WindowsApps\python.exe`）。找不到的话它不改设置，并说明要装 python.org 的 Python 或设
+  `BRAIN_APP_PYTHON`。
+- 导入仓库时，仓库的 git 设了 `core.autocrlf=true` 的话，「检查」里会多一条提醒和改法。
 
 ## 3. 第一次打开
 
@@ -190,21 +201,25 @@ brain-kit 和 Lean 里有几处只在 POSIX 上能跑的步骤，app 在 Windows
 
 - 从这个 GitHub 来源安装、启用弹窗（信任和 sessionApproval）：只在一个隔离的本机 KiroCrew 里试过从本地装，没在真机上走过。
 - Linux、WSL 的完整流程。
-- 原生 Windows（试验性）。在 Windows 11、Python 3.12、Git for Windows（系统配置 `core.autocrlf=true`）、没有 `python3`
-  （只有 Microsoft Store 的别名）、PATH 上的 `bash` 只有 WSL 的那台机器上，**验证过**的：
+- 原生 Windows（试验性）。在 Windows 11、python.org 的 Python 3.14（`py -3`）、Git for Windows（系统配置
+  `core.autocrlf=true`）、没有 `python3`、PATH 上的 `bash` 只有 WSL 的那台机器上，**验证过**的：
   - 用 release 分支固定的 brain-kit 跑完整的 Python 测试（`BRAIN_TEST_BRAINKIT` 指向它，`needs_brainkit` 的集成测试都跑了，
-    包括团队运行机、签名服务和桥的交接）。最近一次跑完的全量结果是 1094 个通过、138 个失败、13 个出错、10 个跳过；之后
-    又修了一批（团队运行机、巡检和 relay、本机流程三组各自的测试都已通过），还没再跑一次全量。剩下的失败多是测试夹具的
-    平台差异和负载下的计时测试；
+    包括团队运行机、签名服务和桥的交接）：1255 个通过、0 个失败、12 个跳过（`python -m pytest -n 16`，`PYTHONUTF8=1`）。
+    跳过的都写了原因：要建符号链接的权限（5 个）、要 bash 和 python3 跑 install.sh 本身来对比（1 个）、只在 macOS 或
+    POSIX 上有的行为（2 个）、这个 git 没有 reftable（1 个）、这版 brain-kit 没有 proof 模块（2 个）、Windows 没有 symlink
+    时 git 检出的是普通文件（1 个）；
   - 不用 bash 把 brain-kit 和 Lean 装进一个路径带空格和括号的仓库：装出来的文件和用 bash 跑 install.sh 的逐个相同；
   - 回复命令在 PowerShell 里、hook 命令在 cmd.exe 里，路径带空格、括号、`&`、`$`、引号时参数原样到达；
   - 设置页会把 `python3` 开头的 Lean hook 标红，修复后改成 app 的 Python；
   - 超时停 `brain`：没有共用控制台时 brain-kit 的 Ctrl-C 清理照样会跑，brain 起的子进程不会留下；app 重启后还在跑的交接
     挡住第二次交接；
   - 文件锁、ACL、进程树、signer 发现/停止/恢复。
-  这些用的是测试里的假 GitLab 和假 KiroCrew。另外，完整流程（导入并装 kit、认领和开工、brain-dev-crew 会话、交接）已经
-  在一台真实的 Windows 机器上，用真实的 GitLab 和 KiroCrew 从头走过一遍。**没验证过**的：从 GitHub 的 release 分支在
-  Windows 上安装（只从本机目录装过）。
+  这些用的是测试里的假 GitLab 和假 KiroCrew。在真实的 KiroCrew 里走过的只有**没有远端的本机仓库**：导入并装 kit、认领和
+  开工、在 brain-dev-crew 会话里写代码被 Lean 拦下。另外在本机（不经 KiroCrew 会话）验证过：按 cmd.exe 运行修复后的 hook，
+  需求没批时写文件被拦（退出码 2），批了需求、处理完设计这一步才放行，审计记录里有 BLOCKED、APPROVED 等事件；回复命令在
+  Windows PowerShell 5.1 里从 `--text-file` 发出的中文原样到达（用管道发是 `?`）；`brain claim`、`brain start` 超时后不留
+  git/ssh 进程、认领分支和半截工作区。**没验证过**的：真实 GitLab 上的导入开 MR、交接和 app 重启、一键建运行机和签名交接；
+  从 GitHub 的 release 分支在 Windows 上装的是还不含 Windows 支持的旧版，只在隔离的 KiroCrew 里试过它能装上。
 - 第 4 节的关卡在 app 开的 brain-dev-crew 会话里：没在真机上试过，所以必须自己验证。
 - 第 5 节那段话：没试过。KiroCrew 会话的沙箱可能不让它读 `~/.kiro/crew` 或写 `~/.kiro/agents`，那就去「设置」页点修复按钮。
 

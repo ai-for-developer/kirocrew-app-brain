@@ -6,13 +6,14 @@ brain-patrol session of its own, in a real clone at the default branch, told the
 """
 
 import json
+import os
 
 import pytest
 
 from appkit import FakeGateway, mod, sh
 from brainfix import needs_brainkit, run
 from http_fakes import call
-from patrolfix import SHA
+from patrolfix import SHA, sent
 from stagingfix import StagingGitLab
 from test_contract import diff_keys, fixture
 from test_patrol_team import P, PID, app, light_world
@@ -77,7 +78,8 @@ def test_a_round_opens_an_issue_for_a_staging_error_and_gives_its_fix_to_a_sessi
         str(mod("constants").PYTHON_BIN), "-I",
         str(mod("constants").APP_ROOT / "backend" / "core" / "team" / "patrol_reply.py"),
         "--config", str(w.root / "bridge.json"), "--brainkit", kit_dir, "--project", "grp/repo", "--issue", "1"))
-    assert helper + " --open-mr --source fix/staging-" in told and helper + " --note -" in told
+    on_file = " --text-file %s-reply.txt" % os.path.normpath(str(ws)) if os.name == "nt" else ""     # patrol.replying
+    assert helper + on_file + " --open-mr --source fix/staging-" in told and sent(helper, str(ws), "--note") in told
     # the page: the error at work in that session, with the fixture's keys
     item, = seen.body["items"]
     assert (item["state"], item["slot"], item["count"], item["issue"]["iid"]) == ("fixing", slot, 1, 1)

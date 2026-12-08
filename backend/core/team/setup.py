@@ -477,9 +477,9 @@ class Lock:
 
 
 def busy(root: Path) -> bool:
-    """Whether another setup run holds *root* now."""
+    """Whether another setup run holds *root* now. Only looks: no lock file means no run (none is made here)."""
     try:
-        fh = open(root / ".setup.lock", "a+b")
+        fh = open(root / ".setup.lock", "r+b")
     except OSError:
         return False
     try:
@@ -499,7 +499,10 @@ def write_file(path: Path, text: str, mode: int = 0o600) -> bool:
     """*text* into *path*, atomically and with *mode*, unless it holds exactly that already. -> whether it was written."""
     try:
         if path.read_text(encoding="utf-8") == text:
-            secure.make_private(path) if mode & 0o077 == 0 else os.chmod(path, mode)
+            if os.name != "nt" or mode & 0o077:
+                os.chmod(path, mode)
+            elif not secure.is_private(path):    # Windows: icacls only when the ACL is not this user's alone already
+                secure.make_private(path)
             return False
     except (OSError, ValueError):
         pass
@@ -1643,37 +1646,6 @@ runnerd.runner_spec = runner_spec
 sys.argv = [script] + sys.argv[3:]
 runpy.run_path(script, run_name="__main__")
 """
-
-
-def windows_hook_commands(path: Path) -> None:
-    """Rewrite brain-kit's POSIX hook strings as safe Windows command lines.
-
-    brain-kit writes its hooks with ``shlex.quote``.  KiroCrew (0.14) runs an agent
-    spec's hook command on Windows as ``%ComSpec% /c "<command>"``, where POSIX single
-    quotes do not protect paths with spaces.  ``cmd_join`` double-quotes every word
-    that is not plain (so ``C:\\Program Files (x86)\\...`` is one word) and refuses the
-    characters cmd.exe expands even inside quotes (``%``, ``!``, ``"``).
-    """
-    spec = parse_json(read_secret(path))
-    hooks = spec.get("hooks") if isinstance(spec, dict) else None
-    if not isinstance(hooks, dict):
-        raise StepFailed("brain-run 没写出 hooks，不能安全地在 Windows 上启动")
-    changed = False
-    try:
-        for entries in hooks.values():
-            if not isinstance(entries, list):
-                raise ValueError("hook entries are not a list")
-            for entry in entries:
-                command = entry.get("command") if isinstance(entry, dict) else None
-                if not isinstance(command, str) or not command:
-                    raise ValueError("hook has no command")
-                entry["command"] = windows_hook_command(command)
-                changed = True
-    except (ValueError, TypeError) as exc:
-        raise StepFailed("brain-run 的 Windows hook 命令不安全", str(exc)) from None
-    if not changed:
-        raise StepFailed("brain-run 没写出 hooks，不能安全地在 Windows 上启动")
-    write_file(path, dumps(spec))
 
 
 def step_agent(ctx: Ctx) -> StepResult:

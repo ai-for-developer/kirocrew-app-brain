@@ -76,3 +76,24 @@ def test_the_fix_mr_takes_its_title_from_stdin_so_nothing_a_session_wrote_goes_t
     monkeypatch.setattr("sys.stdin", io.StringIO("only a title\n"))
     assert tool.main(args + ["--issue", "1", "--open-mr", "--source", "fix/b", "--target", "main", "-"],
                      transport=gl) == 2, "no description after the title"
+
+
+def test_the_text_comes_from_a_utf8_file_so_chinese_survives_windows_powershell(bk, reply, tmp_path):
+    """--text-file: what the messages use on Windows, whose PowerShell 5.1 pipes text to a program as ASCII. A BOM
+    (PowerShell's Out-File -Encoding UTF8 writes one) is not part of the text; for --open-mr the first line is the
+    title."""
+    gl, tool, args = reply
+    note = tmp_path / "42-1-reply.txt"
+    note.write_bytes("\ufeff改了：rate 为 0 时不打折\n".encode("utf-8"))
+    assert tool.main(args + ["--issue", "1", "--note", "--text-file", str(note)], transport=gl) == 0
+    assert gl.notes(P, 1) == ["改了：rate 为 0 时不打折\n"]
+    note.write_bytes("修复：除以零\n\n加了测试\n".encode("utf-8"))
+    assert tool.main(args + ["--issue", "1", "--open-mr", "--source", "fix/c", "--target", "main", "--text-file",
+                             str(note)], transport=gl) == 0
+    made = [c[3] for c in gl.calls if c[0] == "POST" and c[1].endswith("/merge_requests")]
+    assert [(m["title"], m["description"]) for m in made] == [("修复：除以零", "加了测试\n\nCloses #1")]
+    before = len(gl.calls)
+    assert tool.main(args + ["--issue", "1", "--note", "--text-file", str(note), "also text"], transport=gl) == 2
+    assert tool.main(args + ["--issue", "1", "--note"], transport=gl) == 2
+    assert tool.main(args + ["--issue", "1", "--note", "--text-file", str(tmp_path / "none.txt")], transport=gl) == 2
+    assert len(gl.calls) == before

@@ -8,8 +8,9 @@
   patrol_reply.py --config BRIDGE_JSON --brainkit DIR --project P --issue IID --open-mr --source BRANCH --target BRANCH
                   [--title TITLE] TEXT        an MR from BRANCH, TEXT its description, which ends with Closes #IID
 
-TEXT "-" reads it from stdin; for --open-mr without --title, stdin's first line is the title and the rest the
-description (what the messages tell a session to use, so nothing it wrote goes through its shell). The token is the
+TEXT "-" reads it from stdin, --text-file PATH (in place of TEXT) from a UTF-8 file: the messages use that on Windows,
+whose PowerShell 5.1 pipes text to a program in ASCII, so Chinese on stdin would arrive as "?". For --open-mr without
+--title, the first line (of stdin or the file) is the title and the rest the description (what the messages tell a session to use, so nothing it wrote goes through its shell). The token is the
 one bridge.json names (gitlab.token_env, else gitlab.token_file), and the request goes through brain-kit's GitLab
 client, so a GitLab behind single sign-on gets its sign-in helper as everywhere else. The session runs as the app's OS
 user and can read that token anyway: the same-user trial only. Run on its own (python3 -I): it imports nothing of the
@@ -95,13 +96,26 @@ def main(argv=None, transport=None) -> int:
     ap.add_argument("--source", help="--open-mr: the branch of the fix")
     ap.add_argument("--target", help="--open-mr: the branch it goes into")
     ap.add_argument("--title", help="--open-mr: the MR's title (without it, with TEXT -: stdin's first line)")
-    ap.add_argument("text", help='what to say (--open-mr: the MR\'s description); "-": read it from stdin')
+    ap.add_argument("--text-file", help="read TEXT from this UTF-8 file (what the messages use on Windows)")
+    ap.add_argument("text", nargs="?", help='what to say (--open-mr: the MR\'s description); "-": read it from stdin')
     a = ap.parse_args(argv)
-    if a.text == "-" and os.name == "nt" and hasattr(sys.stdin, "reconfigure"):
-        # the session sends UTF-8 even when the Windows console code page is GBK
-        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
-    text = sys.stdin.read() if a.text == "-" else a.text
-    if a.open_mr and a.title is None and a.text == "-":
+    if (a.text is None) == (a.text_file is None):
+        print("give the text, - (stdin) or --text-file, one of them", file=sys.stderr)
+        return 2
+    if a.text_file is not None:
+        try:
+            # utf-8-sig: Windows PowerShell 5.1's Set-Content/Out-File -Encoding UTF8 starts the file with a BOM
+            with open(a.text_file, encoding="utf-8-sig") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            print("--text-file cannot be read as UTF-8: %s" % exc, file=sys.stderr)
+            return 2
+    else:
+        if a.text == "-" and os.name == "nt" and hasattr(sys.stdin, "reconfigure"):
+            # the session sends UTF-8 even when the Windows console code page is GBK
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        text = sys.stdin.read() if a.text == "-" else a.text
+    if a.open_mr and a.title is None and (a.text == "-" or a.text_file is not None):
         # the title on stdin too, so no text a session wrote goes through its shell: its first line, then the rest
         first, _, rest = text.lstrip("\r\n").partition("\n")
         a.title, text = first.strip(), rest.lstrip("\r\n")
